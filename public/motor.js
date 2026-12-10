@@ -31,17 +31,30 @@ export async function crearMotor() {
     const c = cache.get(paradaId);
     if (c && Date.now() - c.ts < 20000) return c.datos;
     const intentos = [`${CONFIG.movgr}/bus/llegadas/${encodeURIComponent(p.c)}`, `api/llegadas/${encodeURIComponent(paradaId)}`];
+    let motivo = '';
     for (const url of intentos) {
+      if (nativo() && !/^https?:/.test(url)) continue;
       try {
-        const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
-        if (!r.ok) continue;
-        const j = await r.json();
+        const j = await obtenerJson(url);
         const datos = { proximos: (j.proximos || []).map(x => ({ linea: String(x.linea?.id ?? x.linea ?? ''), destino: String(x.destino ?? ''), minutos: Number(x.minutos) })) };
         cache.set(paradaId, { ts: Date.now(), datos });
         return datos;
-      } catch {}
+      } catch (e) { motivo ||= e.message || String(e); }
     }
-    return { proximos: [], error: 'sin conexión con el servicio de llegadas' };
+    return { proximos: [], error: motivo || 'sin conexión' };
+  }
+
+  // En el APK se usa la conexión nativa de Android (sin las restricciones del navegador interno).
+  function nativo() { return !!globalThis.Capacitor?.isNativePlatform?.() && !!globalThis.Capacitor?.Plugins?.CapacitorHttp; }
+  async function obtenerJson(url) {
+    if (nativo()) {
+      const r = await globalThis.Capacitor.Plugins.CapacitorHttp.get({ url, headers: { accept: 'application/json' }, connectTimeout: 10000, readTimeout: 10000, responseType: 'json' });
+      if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`);
+      return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    }
+    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
   }
 
   return {

@@ -59,7 +59,7 @@ function llegadasEn(caja, paradaId, soloLinea, forzar) {
   const pintarJ = j => {
     if (!caja.isConnected) return;
     const lista = j.proximos.filter(x => !soloLinea || x.linea === lineaPorId[soloLinea].corto);
-    if (!lista.length) { caja.innerHTML = `<span class="sub">${j.error ? 'Tiempos no disponibles ahora' : soloLinea ? 'Sin llegadas previstas de esta línea' : 'Sin llegadas previstas'}</span>`; return; }
+    if (!lista.length) { caja.innerHTML = `<span class="sub">${j.error ? `Tiempos no disponibles ahora (${esc(j.error)})` : soloLinea ? 'Sin llegadas previstas de esta línea' : 'Sin llegadas previstas'}</span>`; return; }
     caja.innerHTML = lista.slice(0, soloLinea ? 3 : 6).map(x => {
       const l = lineaPorCorto[x.linea], salt = l && paradaSaltada(paradaId, l.id);
       return `<button class="llegada" data-sel="${esc(l?.id || '')}">${chip(l, salt ? ' saltada' : '')}<span class="dest">${esc(x.destino.replace(/^\S+\s+/, ''))}</span><b>${minTxt(x.minutos)}</b></button>`;
