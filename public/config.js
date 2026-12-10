@@ -7,5 +7,8 @@ export const CONFIG = {
   // Cada cuántos segundos se leen las posiciones.
   intervalo: 15,
   // API de llegadas por parada (minutos). Vacía = sin llegadas.
-  movgr: 'https://movgr.apis.mianfg.me'
+  movgr: 'https://movgr.apis.mianfg.me',
+  // Mapa de fondo. Sin clave se usa OpenStreetMap.
+  // Con una clave gratuita de CARTO (carto.com/basemaps/apikey) se usa su estilo Voyager.
+  claveCarto: ''
 };

@@ -1,4 +1,5 @@
 import { crearMotor } from './motor.js';
+import { CONFIG } from './config.js';
 {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12,7 +13,9 @@ let motor, red, estado, sel = null, yo = null, pestana = 'cerca', filtro = '';
 const lineaPorId = {}, lineaPorCorto = {}, lineasDeParada = {};
 
 const mapa = L.map('mapa', { zoomControl: false, preferCanvas: true }).setView([37.1760, -3.5990], 15);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap · © CARTO' }).addTo(mapa);
+(CONFIG.claveCarto
+  ? L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(CONFIG.claveCarto)}`, { maxZoom: 19, attribution: '© OpenStreetMap · © CARTO' })
+  : L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' })).addTo(mapa);
 const capaLinea = L.layerGroup().addTo(mapa), capaDesvios = L.layerGroup().addTo(mapa), capaParadas = L.layerGroup().addTo(mapa);
 const capaBuses = L.layerGroup().addTo(mapa), capaZona = L.layerGroup().addTo(mapa);
 const marcasParada = {}, marcasBus = {};
