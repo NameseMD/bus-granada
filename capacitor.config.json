@@ -1,0 +1,6 @@
+{
+  "appId": "es.busgranada.app",
+  "appName": "Bus Granada",
+  "webDir": "public",
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}

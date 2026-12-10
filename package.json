@@ -1,0 +1,30 @@
+{
+  "name": "bus-granada",
+  "version": "1.0.0",
+  "description": "Buses urbanos de Granada en tiempo real con detección de desvíos",
+  "main": "server.js",
+  "directories": {
+    "lib": "lib"
+  },
+  "scripts": {
+    "construir": "node scripts/construir.js",
+    "prestart": "node -e \"require(`fs`).existsSync(`public/vendor/leaflet/leaflet.js`)||process.exit(1)\" || npm run construir",
+    "start": "node server.js",
+    "test": "node test.js",
+    "android": "npm run construir && npx cap add android && node scripts/permisos-android.js && npx cap sync android"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "adm-zip": "^0.5.16",
+    "gtfs-realtime-bindings": "^1.1.1",
+    "leaflet": "^1.9.4"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.2"
+  }
+}
