@@ -4,180 +4,185 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const R = 6371000, rad = x => x * Math.PI / 180;
 const dist = (a, b) => { const dLa = rad(b[0] - a[0]), dLo = rad(b[1] - a[1]); const h = Math.sin(dLa / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
-const encuadre = () => { const h = innerWidth >= 900 ? 0 : $('#hoja').offsetHeight; return innerWidth >= 900 ? { paddingTopLeft: [430, 90], paddingBottomRight: [30, 30] } : { paddingTopLeft: [30, 120], paddingBottomRight: [30, h + 20] }; };
 const metros = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
+const minTxt = m => m <= 0 ? 'Llegando' : `${m} min`;
+const encuadre = () => innerWidth >= 900 ? { paddingTopLeft: [430, 90], paddingBottomRight: [30, 30] } : { paddingTopLeft: [30, 120], paddingBottomRight: [30, $('#hoja').offsetHeight + 20] };
 
-let motor, red, estado, sel = null, yo = null, pestana = 'cerca', filtro = '', soloDesviadas = false;
-const lineaPorId = {}, lineasDeParada = {};
+let motor, red, estado, sel = null, yo = null, pestana = 'cerca', filtro = '';
+const lineaPorId = {}, lineaPorCorto = {}, lineasDeParada = {};
 
-const mapa = L.map('mapa', { zoomControl: false, preferCanvas: true }).setView([37.1760, -3.5990], 14);
+const mapa = L.map('mapa', { zoomControl: false, preferCanvas: true }).setView([37.1760, -3.5990], 15);
 L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap · © CARTO' }).addTo(mapa);
-const capaFormas = L.layerGroup().addTo(mapa), capaDesvios = L.layerGroup().addTo(mapa), capaParadas = L.layerGroup().addTo(mapa);
-const capaRastros = L.layerGroup().addTo(mapa), capaBuses = L.layerGroup().addTo(mapa), capaZona = L.layerGroup().addTo(mapa);
-const polisLinea = {}, marcasParada = {}, marcasBus = {};
+const capaLinea = L.layerGroup().addTo(mapa), capaDesvios = L.layerGroup().addTo(mapa), capaParadas = L.layerGroup().addTo(mapa);
+const capaBuses = L.layerGroup().addTo(mapa), capaZona = L.layerGroup().addTo(mapa);
+const marcasParada = {}, marcasBus = {};
 let marcaYo = null, circuloYo = null;
 
+// ---------- Datos ----------
 async function iniciar() {
   motor = await crearMotor();
   red = motor.red;
   for (const l of red.lineas) {
-    lineaPorId[l.id] = l;
-    polisLinea[l.id] = l.formas.map(f => L.polyline(f.pts, { color: l.color, weight: 3, opacity: .55 }).on('click', () => seleccionar(l.id)).addTo(capaFormas));
-    for (const f of l.formas) for (const p of f.paradas) (lineasDeParada[p] ||= new Set()).add(l.id);
+    lineaPorId[l.id] = l; lineaPorCorto[l.corto] = l;
+    l.formas.forEach(f => { f.destino = red.paradas[f.paradas[f.paradas.length - 1]]?.n || ''; for (const p of f.paradas) (lineasDeParada[p] ||= new Set()).add(l.id); });
   }
   for (const [id, p] of Object.entries(red.paradas)) {
     if (!lineasDeParada[id]) continue;
-    marcasParada[id] = L.circleMarker([p.lat, p.lon], { radius: 5, weight: 2, color: '#16181d', fillColor: '#fff', fillOpacity: 1 })
-      .bindPopup(() => popupParada(id), { maxWidth: 280 });
+    marcasParada[id] = L.circleMarker([p.lat, p.lon], { radius: 6, weight: 2, color: '#16181d', fillColor: '#fff', fillOpacity: 1 })
+      .bindPopup(() => popupParada(id), { maxWidth: 290 });
   }
-  if (red.modo === 'demo') mapa.fitBounds(L.featureGroup(Object.values(polisLinea).flat()).getBounds(), encuadre());
-  mapa.on('zoomend', () => estado && pintar());
-  await refrescar();
+  mapa.on('zoomend moveend', pintarParadas);
+  refrescar();
   setInterval(refrescar, 5000);
-  try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') localizar(false); } catch {}
+  setInterval(() => panel(true), 30000); // tiempos de llegada frescos
+  try { if ((await navigator.permissions.query({ name: 'geolocation' })).state === 'granted') localizar(true); } catch {}
 }
 
-async function refrescar() {
-  try {
-    estado = motor.estado();
-    const hace = estado.ts ? Math.max(0, Math.round((Date.now() - estado.ts) / 1000)) : null;
-    $('#puntoVivo').classList.toggle('mal', !!estado.error || hace === null || hace > 90);
-    $('#txtVivo').textContent = estado.error ? 'Sin datos en directo' : estado.simulacion ? `Buses simulados (${estado.vehiculos.length})` : `En directo · ${estado.vehiculos.length} buses`;
-  } catch { $('#puntoVivo').classList.add('mal'); $('#txtVivo').textContent = 'Sin conexión'; return; }
+function refrescar() {
+  estado = motor.estado();
+  const sim = estado.simulacion;
+  $('#puntoVivo').classList.toggle('mal', !!estado.error);
+  $('#txtVivo').textContent = estado.error ? 'Sin datos en directo' : sim?.activa ? `Modo prueba · ${estado.vehiculos.length} buses simulados` : 'Tiempos en directo';
   pintar();
 }
 
 const desviada = id => estado?.lineas[id]?.estado === 'desviada';
 const paradaSaltada = (paradaId, lineaId) => !!estado?.lineas[lineaId]?.paradasSinServicio.includes(paradaId);
+const lineasParada = id => [...(lineasDeParada[id] || [])].map(l => lineaPorId[l]).sort((a, b) => a.corto.localeCompare(b.corto, 'es', { numeric: true }));
+const chip = (l, extra = '') => `<span class="chip${extra}" style="background:${esc(l?.color || '#555')}">${esc(l?.corto ?? '?')}</span>`;
 
+// Llegadas de una parada: pinta lo guardado al momento y actualiza cuando llega lo nuevo.
+function llegadasEn(caja, paradaId, soloLinea, forzar) {
+  const pintarJ = j => {
+    if (!caja.isConnected) return;
+    const lista = j.proximos.filter(x => !soloLinea || x.linea === lineaPorId[soloLinea].corto);
+    if (!lista.length) { caja.innerHTML = `<span class="sub">${j.error ? 'Tiempos no disponibles ahora' : soloLinea ? 'Sin llegadas previstas de esta línea' : 'Sin llegadas previstas'}</span>`; return; }
+    caja.innerHTML = lista.slice(0, soloLinea ? 3 : 6).map(x => {
+      const l = lineaPorCorto[x.linea], salt = l && paradaSaltada(paradaId, l.id);
+      return `<button class="llegada" data-sel="${esc(l?.id || '')}">${chip(l, salt ? ' saltada' : '')}<span class="dest">${esc(x.destino.replace(/^\S+\s+/, ''))}</span><b>${minTxt(x.minutos)}</b></button>`;
+    }).join('');
+  };
+  const guardado = motor.llegadasGuardadas(paradaId);
+  if (guardado) pintarJ(guardado); else caja.innerHTML = '<span class="sub">Consultando tiempos…</span>';
+  if (!guardado || forzar) motor.llegadas(paradaId).then(pintarJ).catch(() => {});
+}
+
+// ---------- Mapa ----------
 function pintar() {
-  for (const [id, polis] of Object.entries(polisLinea)) {
-    const activa = !sel || sel === id;
-    polis.forEach(p => p.setStyle({ weight: sel === id ? 6 : 3, opacity: activa ? (sel ? .9 : .55) : .12, dashArray: desviada(id) && sel === id ? '8 8' : null }));
+  capaLinea.clearLayers(); capaDesvios.clearLayers(); capaZona.clearLayers();
+  if (sel) {
+    const l = lineaPorId[sel];
+    for (const f of l.formas) L.polyline(f.pts, { color: l.color, weight: 6, opacity: .85, dashArray: desviada(sel) ? '8 8' : null }).addTo(capaLinea);
+    for (const d of estado.lineas[sel]?.desvios || []) L.polyline(d.camino, { color: '#f28c18', weight: 7, opacity: .9, lineCap: 'round' }).bindTooltip('Recorrido desviado').addTo(capaDesvios);
   }
-  // Desvíos: el recorrido real que están haciendo los buses
-  capaDesvios.clearLayers();
-  for (const [id, l] of Object.entries(estado.lineas)) {
-    if (sel && sel !== id) continue;
-    for (const d of l.desvios) L.polyline(d.camino, { color: '#f28c18', weight: sel ? 7 : 5, opacity: .9, lineCap: 'round' })
-      .bindTooltip(`Línea ${esc(lineaPorId[id]?.corto)}: recorrido desviado`).addTo(capaDesvios);
-  }
-  // Buses
+  // Buses (solo existen en modo prueba o con una fuente real), solo de la línea elegida
   const vistos = new Set();
-  capaRastros.clearLayers();
   for (const v of estado.vehiculos) {
-    const l = lineaPorId[v.linea]; if (!l) continue;
+    const l = lineaPorId[v.linea];
+    if (!l || v.linea !== sel) continue;
     vistos.add(v.id);
-    const mini = mapa.getZoom() < 15 && sel !== v.linea;
-    const icono = L.divIcon({ className: '', iconSize: mini ? [14, 14] : [34, 34], html: `<div class="bus${mini ? ' mini' : ''}${v.fueraDeRuta ? ' fuera' : ''}" style="background:${esc(l.color)};opacity:${!sel || sel === v.linea ? 1 : .25}">${mini ? '' : esc(l.corto)}</div>` });
-    const m = marcasBus[v.id] ||= L.marker([v.lat, v.lon]).on('click', () => seleccionar(v.linea)).addTo(capaBuses);
-    m.setLatLng([v.lat, v.lon]).setIcon(icono).setZIndexOffset(sel === v.linea ? 1000 : 0);
-    m.bindTooltip(`Línea ${esc(l.corto)}${v.fueraDeRuta ? ' · fuera de su recorrido' : ''}`);
-    if (sel === v.linea && v.rastro.length > 1) L.polyline(v.rastro, { color: l.color, weight: 3, opacity: .6, dashArray: '2 6' }).addTo(capaRastros);
+    const icono = L.divIcon({ className: '', iconSize: [34, 34], html: `<div class="bus${v.fueraDeRuta ? ' fuera' : ''}" style="background:${esc(l.color)}">${esc(l.corto)}</div>` });
+    (marcasBus[v.id] ||= L.marker([v.lat, v.lon]).addTo(capaBuses)).setLatLng([v.lat, v.lon]).setIcon(icono);
   }
   for (const id in marcasBus) if (!vistos.has(id)) { capaBuses.removeLayer(marcasBus[id]); delete marcasBus[id]; }
-  // Zona de corte (solo en simulación)
-  capaZona.clearLayers();
   if (estado.simulacion?.corte && red.zonaCorte) L.circle(red.zonaCorte.centro, { radius: red.zonaCorte.radio, color: '#c0392b', weight: 2, dashArray: '6 6', fillOpacity: .06, interactive: false }).addTo(capaZona);
-  // Aviso
   const nDesv = Object.values(estado.lineas).filter(l => l.estado === 'desviada').length;
-  const av = $('#aviso');
-  av.style.display = nDesv ? 'block' : 'none';
-  av.textContent = nDesv === 1 ? '1 línea va desviada ahora mismo · ver' : `${nDesv} líneas van desviadas ahora mismo · ver`;
+  $('#aviso').style.display = nDesv ? 'block' : 'none';
+  $('#aviso').textContent = nDesv === 1 ? '1 línea va desviada ahora mismo · ver' : `${nDesv} líneas van desviadas ahora mismo · ver`;
   pintarParadas();
   panel();
 }
 
 function pintarParadas() {
-  const z = mapa.getZoom();
+  const z = mapa.getZoom(), vista = mapa.getBounds().pad(0.2);
   for (const [id, m] of Object.entries(marcasParada)) {
-    const lineas = [...lineasDeParada[id]];
-    const deSel = sel && lineas.includes(sel);
-    const visible = deSel || (!sel && z >= 15);
+    const deSel = sel && lineasDeParada[id].has(sel);
+    const visible = sel ? deSel : z >= 15 && vista.contains(m.getLatLng());
     if (!visible) { capaParadas.removeLayer(m); continue; }
-    const saltada = sel ? paradaSaltada(id, sel) : lineas.every(l => paradaSaltada(id, l));
-    m.setStyle({ fillColor: saltada ? '#9aa0a6' : '#fff', color: saltada ? '#c0392b' : '#16181d', radius: deSel ? 6 : 5, dashArray: saltada ? '2 2' : null });
+    const salt = sel && paradaSaltada(id, sel);
+    m.setRadius(z >= 16 ? 6 : z >= 15 ? 5 : 3).setStyle({ weight: z >= 15 ? 2 : 1.5, fillColor: salt ? '#9aa0a6' : '#fff', color: salt ? '#c0392b' : (sel ? lineaPorId[sel].color : '#16181d'), dashArray: salt ? '2 2' : null });
     capaParadas.addLayer(m);
   }
 }
 
-function busMasCercano(lineaId, punto) {
-  let mejor = null;
-  for (const v of estado?.vehiculos || []) if (v.linea === lineaId) { const d = dist(punto, [v.lat, v.lon]); if (!mejor || d < mejor.d) mejor = { d, v }; }
-  return mejor;
-}
-
-function puntoDesvioCercano(lineaId, punto) {
-  let mejor = null;
-  for (const d of estado?.lineas[lineaId]?.desvios || []) for (const p of d.camino) { const x = dist(punto, p); if (!mejor || x < mejor.d) mejor = { d: x, p }; }
-  return mejor;
-}
-
 function popupParada(id) {
-  const p = red.paradas[id], pt = [p.lat, p.lon];
-  const filas = [...lineasDeParada[id]].map(lid => {
-    const l = lineaPorId[lid], salt = paradaSaltada(id, lid), b = busMasCercano(lid, pt);
-    let html = `<div style="display:flex;gap:8px;align-items:center;margin:6px 0"><span class="chip${salt ? ' saltada' : ''}" style="background:${esc(l.color)}">${esc(l.corto)}</span>
-      <span class="sub">${salt ? 'No para aquí ahora' : b ? `Bus a ${metros(b.d)}` : 'Sin buses en directo'}</span></div>`;
-    if (salt) {
-      const alt = puntoDesvioCercano(lid, pt);
-      if (alt) html += `<div class="alt">Por el desvío, el bus pasa a unos <b>${metros(alt.d)}</b> de aquí. <a href="#" data-ir="${alt.p.join(',')}">Ver dónde</a></div>`;
-    }
-    return html;
-  }).join('');
+  const p = red.paradas[id];
   const div = document.createElement('div');
   div.className = 'pop';
-  div.innerHTML = `<h3>${esc(p.n)}</h3>${filas}<div class="llegadas sub">Consultando próximas llegadas…</div>`;
-  motor.llegadas(id).then(j => {
-    const caja = div.querySelector('.llegadas');
-    if (!j.proximos.length) { caja.textContent = j.error ? 'Llegadas no disponibles ahora.' : 'Sin llegadas previstas.'; return; }
-    const porCorto = Object.fromEntries(red.lineas.map(l => [l.corto, l]));
-    caja.innerHTML = '<b style="color:#16181d">Próximas llegadas</b>' + j.proximos.slice(0, 6).map(x => {
-      const l = porCorto[x.linea], salt = l && paradaSaltada(id, l.id);
-      return `<div style="display:flex;gap:8px;align-items:center;margin-top:4px"><span class="chip${salt ? ' saltada' : ''}" style="background:${esc(l?.color || '#555')}">${esc(x.linea)}</span><span style="flex:1">${esc(x.destino)}</span><b style="color:#16181d">${x.minutos <= 0 ? 'Llegando' : esc(x.minutos) + ' min'}</b></div>`;
-    }).join('') + '<div style="margin-top:6px;font-size:12px">Tiempos de Transportes Rober vía MovGR. Si la línea va desviada, puede que no pare aquí.</div>';
-  }).catch(() => { div.querySelector('.llegadas').textContent = 'Llegadas no disponibles ahora.'; });
-  div.addEventListener('click', e => { const a = e.target.closest('[data-ir]'); if (a) { e.preventDefault(); mapa.setView(a.dataset.ir.split(',').map(Number), 17); } });
+  const salt = sel && paradaSaltada(id, sel);
+  div.innerHTML = `<h3>${esc(p.n)}</h3><div class="chips">${lineasParada(id).map(l => `<button class="chipbtn" data-sel="${esc(l.id)}" aria-label="Ver línea ${esc(l.corto)}">${chip(l, paradaSaltada(id, l.id) ? ' saltada' : '')}</button>`).join('')}</div>
+    ${salt ? '<div class="alt">Esta línea va desviada y ahora no para aquí.</div>' : ''}
+    <div class="llegadas"></div><div class="nota">Tiempos de Transportes Rober (vía MovGR)</div>`;
+  llegadasEn(div.querySelector('.llegadas'), id, null, true);
+  div.addEventListener('click', e => { const b = e.target.closest('[data-sel]'); if (b && b.dataset.sel) { mapa.closePopup(); seleccionar(b.dataset.sel, true); } });
   return div;
 }
 
-function seleccionar(id) {
-  sel = sel === id ? null : id;
-  if (sel) mapa.fitBounds(L.featureGroup(polisLinea[sel]).getBounds(), encuadre());
+function seleccionar(id, forzar) {
+  sel = !forzar && sel === id ? null : id;
+  if (sel) { mapa.fitBounds(L.featureGroup(lineaPorId[sel].formas.map(f => L.polyline(f.pts))).getBounds(), encuadre()); elegirPestana('lineas'); }
   pintar();
 }
 
-function panel() {
+// ---------- Panel ----------
+let ultimaFirma = '';
+function panel(forzar = false) {
   const c = $('#cuerpo');
-  if (pestana === 'cerca') {
-    if (!yo) { c.innerHTML = `<p class="vacio">Activa tu ubicación para ver las paradas cercanas, qué líneas pasan y si alguna va desviada.</p><button class="fila" id="activarYo"><b>Usar mi ubicación</b></button>`; $('#activarYo').onclick = () => localizar(true); return; }
-    const cerca = Object.entries(red.paradas).filter(([id]) => lineasDeParada[id]).map(([id, p]) => ({ id, p, d: dist(yo, [p.lat, p.lon]) }))
-      .filter(x => x.d < 600).sort((a, b) => a.d - b.d).slice(0, 10);
-    c.innerHTML = cerca.length ? cerca.map(x => `<button class="fila" data-parada="${esc(x.id)}"><div><b>${esc(x.p.n)}</b> <span class="sub">· ${metros(x.d)}</span><div class="chips">${[...lineasDeParada[x.id]].map(lid => { const l = lineaPorId[lid]; return `<span class="chip${paradaSaltada(x.id, lid) ? ' saltada' : ''}" style="background:${esc(l.color)}" title="${paradaSaltada(x.id, lid) ? 'Desviada: no para aquí' : ''}">${esc(l.corto)}</span>`; }).join('')}</div></div></button>`).join('')
-      : `<p class="vacio">No hay paradas a menos de 600 m.</p>`;
-    c.querySelectorAll('[data-parada]').forEach(b => b.onclick = () => { const p = red.paradas[b.dataset.parada]; mapa.setView([p.lat, p.lon], 17); marcasParada[b.dataset.parada].addTo(capaParadas).openPopup(); });
-    return;
+  // No reconstruir si nada relevante cambió (evita parpadeos y peticiones de más)
+  const firma = [pestana, sel, filtro, yo && yo.map(x => x.toFixed(4)).join(), JSON.stringify(estado?.simulacion), Object.values(estado?.lineas || {}).map(l => l.estado[0]).join('')].join('|');
+  if (!forzar && firma === ultimaFirma) return;
+  ultimaFirma = firma;
+  if (pestana === 'cerca') return panelCerca(c, forzar);
+  return panelLineas(c, forzar);
+}
+
+function panelCerca(c, forzar) {
+  if (!yo) { c.innerHTML = `<p class="vacio">Activa tu ubicación para ver las paradas que tienes cerca y cuánto le queda a cada bus.</p><button class="boton" id="activarYo">Usar mi ubicación</button>`; $('#activarYo').onclick = () => localizar(true); return; }
+  const cerca = Object.keys(marcasParada).map(id => ({ id, p: red.paradas[id], d: dist(yo, [red.paradas[id].lat, red.paradas[id].lon]) }))
+    .filter(x => x.d < 600).sort((a, b) => a.d - b.d).slice(0, 6);
+  if (!cerca.length) { c.innerHTML = '<p class="vacio">No hay paradas a menos de 600 m.</p>'; return; }
+  c.innerHTML = cerca.map(x => `<div class="parada"><button class="cab" data-parada="${esc(x.id)}"><b>${esc(x.p.n)}</b><span class="sub">${metros(x.d)}</span></button><div class="llegadas" data-ll="${esc(x.id)}"></div></div>`).join('');
+  c.querySelectorAll('[data-ll]').forEach(caja => llegadasEn(caja, caja.dataset.ll, null, forzar));
+  c.querySelectorAll('[data-parada]').forEach(b => b.onclick = () => { const p = red.paradas[b.dataset.parada]; mapa.setView([p.lat, p.lon], 17); marcasParada[b.dataset.parada].addTo(capaParadas).openPopup(); });
+  c.onclick = e => { const b = e.target.closest('.llegada[data-sel]'); if (b && b.dataset.sel) seleccionar(b.dataset.sel, true); };
+}
+
+function panelLineas(c, forzar) {
+  let html = '';
+  if (sel) {
+    const l = lineaPorId[sel];
+    html += `<div class="ficha"><div class="fcab">${chip(l)}<b>${esc(l.nombre)}</b><button class="cerrar" id="quitar" aria-label="Quitar línea">✕</button></div>`;
+    if (desviada(sel)) html += `<div class="alt">Va desviada: ${estado.lineas[sel].paradasSinServicio.length} paradas sin servicio (en gris en el mapa).</div>`;
+    html += l.formas.map(f => {
+      if (!yo) return `<div class="sentido"><span class="sub">Hacia</span> <b>${esc(f.destino)}</b></div>`;
+      const mejor = f.paradas.map(id => ({ id, d: dist(yo, [red.paradas[id].lat, red.paradas[id].lon]) })).sort((a, b) => a.d - b.d)[0];
+      return `<div class="sentido"><span class="sub">Hacia</span> <b>${esc(f.destino)}</b><br><span class="sub">Tu parada: ${esc(red.paradas[mejor.id].n)} · <span style="white-space:nowrap">${metros(mejor.d)}</span></span><div class="llegadas" data-ll="${esc(mejor.id)}"></div></div>`;
+    }).join('');
+    if (!yo) html += '<p class="sub">Activa tu ubicación para ver tu parada más cercana y cuánto le queda al bus.</p>';
+    html += '</div>';
   }
-  const sim = estado?.simulacion ? `<div class="sim"><div><b>Simular corte del centro</b><span class="sub">Los buses que ves son simulados: aún no hay posiciones reales. Al activar esto rodean Puerta Real – Gran Vía y la app detecta el desvío sola.</span></div><button class="interruptor" id="corte" aria-pressed="${estado.simulacion.corte}" aria-label="Simular corte del centro"></button></div>` : '';
-  const demo = red.modo === 'demo' ? `<div class="demo">Líneas de demostración (no son las reales): no se pudo descargar el GTFS oficial.</div>` : '';
-  const lista = red.lineas.filter(l => !soloDesviadas || desviada(l.id))
-    .filter(l => !filtro || (l.corto + ' ' + l.nombre).toLowerCase().includes(filtro))
+  html += `<input type="search" id="buscar" placeholder="Buscar línea o destino" value="${esc(filtro)}">`;
+  const lista = red.lineas.filter(l => !filtro || (l.corto + ' ' + l.nombre).toLowerCase().includes(filtro))
     .sort((a, b) => (desviada(b.id) - desviada(a.id)) || a.corto.localeCompare(b.corto, 'es', { numeric: true }));
+  html += lista.map(l => `<button class="fila${sel === l.id ? ' sel' : ''}" data-linea="${esc(l.id)}">${chip(l)}<span style="flex:1">${esc(l.nombre)}</span>${desviada(l.id) ? '<span class="estado desviada">Desviada</span>' : ''}</button>`).join('') || '<p class="vacio">Ninguna línea coincide.</p>';
+  const sim = estado?.simulacion;
+  if (sim) html += `<details class="prueba"${sim.activa ? ' open' : ''}><summary>Modo prueba (buses simulados)</summary>
+    <p class="sub">Aún no hay posiciones reales de los buses. Esto mueve buses inventados para probar la detección de desvíos.</p>
+    <div class="sim"><span>Buses simulados</span><button class="interruptor" id="simOn" aria-pressed="${sim.activa}" aria-label="Buses simulados"></button></div>
+    <div class="sim"><span>Cortar el centro</span><button class="interruptor" id="corte" aria-pressed="${sim.corte}" aria-label="Simular corte del centro"${sim.activa ? '' : ' disabled'}></button></div></details>`;
   const activa = document.activeElement?.id === 'buscar';
-  c.innerHTML = sim + demo + `<input type="search" id="buscar" placeholder="Buscar línea o destino" value="${esc(filtro)}">` +
-    (soloDesviadas ? `<button class="fila" id="todas"><span class="sub">Mostrando solo las desviadas · ver todas</span></button>` : '') +
-    (lista.map(l => `<button class="fila${sel === l.id ? ' sel' : ''}" data-linea="${esc(l.id)}"><span class="chip" style="background:${esc(l.color)}">${esc(l.corto)}</span><span style="flex:1">${esc(l.nombre)}${desviada(l.id) && estado.lineas[l.id].paradasSinServicio.length ? `<br><span class="sub">${estado.lineas[l.id].paradasSinServicio.length === 1 ? '1 parada' : estado.lineas[l.id].paradasSinServicio.length + ' paradas'} sin servicio</span>` : ''}</span><span class="estado ${desviada(l.id) ? 'desviada' : 'normal'}">${desviada(l.id) ? 'Desviada' : 'Normal'}</span></button>`).join('') || '<p class="vacio">Ninguna línea coincide.</p>');
+  c.innerHTML = html;
+  c.querySelectorAll('[data-ll]').forEach(caja => llegadasEn(caja, caja.dataset.ll, sel, forzar));
   const inp = $('#buscar');
   inp.oninput = () => { filtro = inp.value.trim().toLowerCase(); panel(); };
   if (activa) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   c.querySelectorAll('[data-linea]').forEach(b => b.onclick = () => seleccionar(b.dataset.linea));
-  if ($('#todas')) $('#todas').onclick = () => { soloDesviadas = false; panel(); };
-  if ($('#corte')) $('#corte').onclick = async () => {
-    motor.cortarCentro(!estado.simulacion.corte);
-    await refrescar();
-  };
+  if ($('#quitar')) $('#quitar').onclick = () => seleccionar(sel);
+  if ($('#simOn')) $('#simOn').onclick = () => { motor.activarSimulacion(!sim.activa); refrescar(); };
+  if ($('#corte')) $('#corte').onclick = () => { motor.cortarCentro(!sim.corte); refrescar(); };
 }
 
+// ---------- Ubicación y controles ----------
 function localizar(centrar) {
   if (!navigator.geolocation) return;
   let primera = true;
@@ -186,21 +191,21 @@ function localizar(centrar) {
     marcaYo ||= L.marker(yo, { icon: L.divIcon({ className: '', html: '<div class="yo"></div>', iconSize: [18, 18] }), interactive: false, zIndexOffset: 2000 }).addTo(mapa);
     circuloYo ||= L.circle(yo, { radius: 0, color: '#1a73e8', weight: 1, fillOpacity: .08, interactive: false }).addTo(mapa);
     marcaYo.setLatLng(yo); circuloYo.setLatLng(yo).setRadius(pos.coords.accuracy);
-    if (centrar && primera) mapa.setView(yo, 16);
+    if (centrar && primera && !sel) mapa.setView(yo, 16);
     primera = false;
-    if (pestana === 'cerca') panel();
-  }, err => { if (centrar) $('#cuerpo').innerHTML = `<p class="vacio">No se pudo obtener tu ubicación (${esc(err.message)}). Revisa los permisos del navegador.</p>`; }, { enableHighAccuracy: true, maximumAge: 10000 });
+    panel();
+  }, err => { if (centrar) $('#cuerpo').innerHTML = `<p class="vacio">No se pudo obtener tu ubicación (${esc(err.message)}). Revisa los permisos.</p>`; }, { enableHighAccuracy: true, maximumAge: 10000 });
 }
 
 $('#btnYo').onclick = () => yo ? mapa.setView(yo, 16) : localizar(true);
-$('#aviso').onclick = () => { soloDesviadas = true; elegirPestana('lineas'); };
+$('#aviso').onclick = () => elegirPestana('lineas');
 const alturas = ['42vh', '75vh', '18vh'];
 let alt = 0;
 $('#asa').onclick = () => { alt = (alt + 1) % alturas.length; document.documentElement.style.setProperty('--hoja', alturas[alt]); };
 function elegirPestana(p) {
   pestana = p;
   document.querySelectorAll('[role=tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.p === p));
-  panel();
+  panel(true);
 }
 document.querySelectorAll('[role=tab]').forEach(b => b.onclick = () => elegirPestana(b.dataset.p));
 

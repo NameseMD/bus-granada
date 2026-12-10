@@ -10,11 +10,12 @@ export async function crearMotor() {
   const detector = new Detector(red);
   const sim = new Simulador(red);
   const simulado = !CONFIG.tiempoReal;
+  let simActiva = false;
   let ts = 0, error = null;
 
   async function leer() {
     try {
-      const v = simulado ? await sim.leer()
+      const v = simulado ? (simActiva ? await sim.leer() : [])
         : adaptar(await (await fetch(CONFIG.tiempoReal, { cache: 'no-store' })).json()).filter(x => x && x.id && x.linea && isFinite(x.lat) && isFinite(x.lon));
       detector.actualizar(v);
       ts = Date.now(); error = null;
@@ -45,8 +46,10 @@ export async function crearMotor() {
 
   return {
     red: { ...red, zonaCorte: simulado ? ZONA_CENTRO : null },
-    estado: () => ({ ts, error, simulacion: simulado ? { corte: sim.corte } : null, ...detector.estado() }),
+    estado: () => ({ ts, error, simulacion: simulado ? { activa: simActiva, corte: sim.corte } : null, ...detector.estado() }),
+    activarSimulacion: activo => { simActiva = !!activo; if (!simActiva) { sim.corte = false; detector.actualizar([], Date.now() + 864e5); } },
     cortarCentro: activo => { sim.corte = !!activo; },
+    llegadasGuardadas: id => cache.get(id)?.datos || null,
     llegadas
   };
 }
